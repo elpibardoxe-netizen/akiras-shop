@@ -36,10 +36,10 @@ def guard():
 @app.after_request
 def headers(r):
  r.headers['X-Content-Type-Options']='nosniff';r.headers['X-Frame-Options']='DENY';r.headers['Referrer-Policy']='strict-origin-when-cross-origin';r.headers['Content-Security-Policy']="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
- if request.path.startswith('/admin') or request.path=='/store-data.js':r.headers['Cache-Control']='no-store'
+ if request.path=='/' or request.path.startswith(('/admin','/cuenta','/checkout','/producto')) or request.path=='/store-data.js':r.headers['Cache-Control']='no-store'
  return r
 @app.get('/')
-def home():return render_template('store.html')
+def home():return render_template('store.html',appearance=public_appearance())
 @app.get('/store-data.js')
 def store_data():return Response('window.AKIRA='+json.dumps(load(),ensure_ascii=True)+';',mimetype='application/javascript')
 @app.get('/uploads/<path:name>')
@@ -82,7 +82,8 @@ def product():
     u=urlparse(url)
     if u.scheme!='https' or not u.hostname or u.username or u.password:raise ValueError('La imagen debe usar HTTPS.')
     image=url
-   new=dict(id=ident or max([x['id'] for x in d['products']]+[0])+1,name=name,cat=cat,price=round(price,2),old=round(old,2) if old else None,stock=stock,series=series,tag=tag,description=description,image=image)
+   new=dict(id=ident or max([x['id'] for x in d['products']]+[d.get('last_product_id',0)])+1,name=name,cat=cat,price=round(price,2),old=round(old,2) if old else None,stock=stock,series=series,tag=tag,description=description,image=image)
+   d['last_product_id']=max(d.get('last_product_id',0),new['id'])
    if p:d['products'][d['products'].index(p)]=new
    else:d['products'].append(new)
    write(c,d)
@@ -91,7 +92,10 @@ def product():
 @app.post('/admin/delete/<int:ident>')
 def delete(ident):
  with db() as c:
-  c.execute('BEGIN IMMEDIATE');d=load(c);d['products']=[p for p in d['products'] if p['id']!=ident];write(c,d)
+  c.execute('BEGIN IMMEDIATE');d=load(c);d['last_product_id']=max([p['id'] for p in d['products']]+[d.get('last_product_id',0)]);
+  if any(any(i['id']==ident for i in json.loads(o['items'])) for o in c.execute("SELECT items FROM orders WHERE status IN ('pending','paid','packing','shipped')")):
+   flash('No puedes eliminar un producto con pedidos abiertos.');return redirect('/admin')
+  d['products']=[p for p in d['products'] if p['id']!=ident];write(c,d)
  flash('Producto eliminado.');return redirect('/admin')
 @app.post('/admin/settings')
 def settings():
@@ -103,4 +107,6 @@ def settings():
   flash('Configuración guardada.')
  except ValueError as e:flash(str(e))
  return redirect('/admin?tab=settings')
+from commerce import mount
+public_appearance=mount(app,db,load,write,csrf)
 if __name__=='__main__':app.run(host='127.0.0.1',port=int(os.environ.get('PORT','8000')))
