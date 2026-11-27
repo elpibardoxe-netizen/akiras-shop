@@ -5,13 +5,14 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from urllib.parse import urlparse
 from flask import Blueprint, request, session, redirect, render_template, abort, flash, url_for
+from markupsafe import Markup
 from werkzeug.security import generate_password_hash, check_password_hash
 
 STATES=['Aguascalientes', 'Baja California', 'Baja California Sur', 'Campeche', 'Chiapas', 'Chihuahua', 'Ciudad de México', 'Coahuila', 'Colima', 'Durango', 'Estado de México', 'Guanajuato', 'Guerrero', 'Hidalgo', 'Jalisco', 'Michoacán', 'Morelos', 'Nayarit', 'Nuevo León', 'Oaxaca', 'Puebla', 'Querétaro', 'Quintana Roo', 'San Luis Potosí', 'Sinaloa', 'Sonora', 'Tabasco', 'Tamaulipas', 'Tlaxcala', 'Veracruz', 'Yucatán', 'Zacatecas']
 PROVINCES=['Azuay','Bolívar','Cañar','Carchi','Chimborazo','Cotopaxi','El Oro','Esmeraldas','Galápagos','Guayas','Imbabura','Loja','Los Ríos','Manabí','Morona Santiago','Napo','Orellana','Pastaza','Pichincha','Santa Elena','Santo Domingo de los Tsáchilas','Sucumbíos','Tungurahua','Zamora Chinchipe']
 REGIONS={'Ecuador':PROVINCES,'México':STATES}
 ALL_REGIONS=PROVINCES+STATES
-DEFAULT={'bank':'','bank_ec':'','bank_mx':'','pickup_country':'','card_enabled':False,'shipping':{},'pickup':False,'pickup_text':'','paper':'#f7f2e8','ink':'#181817','hero_image':'','radius':0,'terms':'','privacy':'','card_hosts':'www.paypal.com,paypal.me','costs':{}}
+DEFAULT={'mxn_rate':'','bank':'','bank_ec':'','bank_mx':'','pickup_country':'','card_enabled':False,'shipping':{},'pickup':False,'pickup_text':'','paper':'#f7f2e8','ink':'#181817','hero_image':'','radius':0,'terms':'','privacy':'','card_hosts':'www.paypal.com,paypal.me','costs':{}}
 STATUS={'pending':'Pendiente de pago','paid':'Pago confirmado','packing':'Preparando','shipped':'Enviado','delivered':'Entregado','cancelled':'Cancelado'}
 
 def cents(v):
@@ -19,6 +20,8 @@ def cents(v):
  if not d.is_finite() or d<0 or d>100000: raise ValueError('Importe inválido.')
  return int((d*100).quantize(Decimal('1'),rounding=ROUND_HALF_UP))
 def money(v):return f'${int(v)/100:,.2f} USD'
+def display_money(v):
+ n=int(v);return Markup('<span class="fx-amount" data-usd-cents="{}">{}</span>').format(n,money(n))
 def coupon_date():return datetime.now(ZoneInfo('America/Guayaquil')).date().isoformat()
 def bank_for(s,country):return s.get({'Ecuador':'bank_ec','México':'bank_mx'}.get(country,''),'') or s.get('bank','')
 def address_country(info):return info.get('country') or ('México' if info.get('province') in STATES else 'Ecuador' if info.get('province') in PROVINCES else '')
@@ -55,8 +58,8 @@ def mount(app,db,load,write,csrf):
   ev=json.loads(o['events']);ev.append({'status':status,'at':int(time.time())});return json.dumps(ev)
  def go_login():return redirect('/cuenta/login?next=checkout' if request.path.startswith('/checkout') else '/cuenta/login')
  def public_config():
-  s=cfg();return {k:s[k] for k in ('paper','ink','radius','hero_image')}
- app.jinja_env.globals.update(money=money,statuses=STATUS,regions=REGIONS,province_list=PROVINCES,state_list=STATES,bank_for=bank_for,fmtdate=lambda t:time.strftime('%d/%m/%Y %H:%M UTC',time.gmtime(t)))
+  s=cfg();return {k:s[k] for k in ('paper','ink','radius','hero_image','mxn_rate')}
+ app.jinja_env.globals.update(money=money,display_money=display_money,fx_rate=lambda:cfg()['mxn_rate'],statuses=STATUS,regions=REGIONS,province_list=PROVINCES,state_list=STATES,bank_for=bank_for,fmtdate=lambda t:time.strftime('%d/%m/%Y %H:%M UTC',time.gmtime(t)))
  @bp.route('/cuenta/registro',methods=['GET','POST'])
  def register():
   if request.method=='POST':
@@ -233,6 +236,17 @@ def mount(app,db,load,write,csrf):
    flash('Pedido actualizado.')
   except (ValueError,ArithmeticError) as e:flash(str(e))
   return redirect('/admin/commerce?tab=orders#'+oid)
+ @bp.post('/admin/commerce/currency')
+ def currency_config():
+  try:
+   raw=req('mxn_rate',24,False)
+   rate=Decimal(raw) if raw else None
+   if rate is not None and (not rate.is_finite() or not Decimal('0.0001')<=rate<=Decimal('10000')):raise ValueError('Tipo de cambio inválido.')
+   with db() as c:
+    c.execute('BEGIN IMMEDIATE');s=cfg(c);s['mxn_rate']=str(rate.quantize(Decimal('0.0001'),rounding=ROUND_HALF_UP)) if rate is not None else '';savecfg(c,s)
+   flash('Tipo de cambio guardado.' if rate is not None else 'Visualización en MXN desactivada.')
+  except (ValueError,ArithmeticError) as e:flash('No se guardó: '+str(e))
+  return redirect('/admin/commerce?tab=config')
  @bp.post('/admin/commerce/config')
  def config():
   try:
